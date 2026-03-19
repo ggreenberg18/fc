@@ -24,11 +24,15 @@ IMPORTANT_COLUMNS_ORDER = [
     'Time of Sale',
     'Opening Bid',
     'Judgment Amount',
+    'Estimated Equity',
+    'Discount Ratio',
     'Original Mortgage Amount',
     'Original Mortgage Date',
     'Sale Results',
     'Sold Amount',
+    'Estimated Surplus',
     'Sold To',
+    'Days to Sale',
     'Loan To Value',
     'Percent Down',
     'Real Estate Purchase Price',
@@ -101,12 +105,14 @@ FILTER_DESCRIPTIONS: Dict[str, str] = {
     'Date of Sale': 'Upcoming sales are the most actionable pipeline.',
     'Opening Bid': 'A quick screen for deal size and capital requirement.',
     'Judgment Amount': 'Useful proxy for debt load and potential pricing pressure.',
+    'Estimated Equity': 'Simple debt-minus-opening-bid screen to surface wider pricing gaps.',
+    'Estimated Surplus': 'Useful when looking for auctions that may produce excess proceeds.',
+    'Days to Sale': 'Helps prioritize near-term auctions versus longer-dated pipeline.',
     'Original Mortgage Amount': 'Helps size the loan against likely value.',
     'Sale Results': 'Lets you isolate unsold/REO/third-party outcomes depending on strategy.',
     'Non Owner Occupy': 'Often useful when targeting distressed non-owner-held properties.',
     'Bankruptcy Filed': 'Bankruptcy can materially affect timing and collectability.',
     'Do Not Call': 'Important compliance filter if the list may be used for outreach.',
-    'County': 'Geographic focus is usually the first business constraint.',
     'Neighborhood': 'Micromarket filtering often matters more than county-level filtering.',
 }
 
@@ -175,6 +181,19 @@ def add_display_columns(df: pd.DataFrame) -> pd.DataFrame:
         if 'Address' not in out.columns:
             out['Address'] = ''
         out['Address'] = (out['Address'].fillna('') + ' ' + out['Defendant Zip Code'].fillna('').astype(str)).str.strip()
+
+    if {'Judgment Amount', 'Opening Bid'}.issubset(out.columns):
+        out['Estimated Equity'] = out['Judgment Amount'] - out['Opening Bid']
+        out['Discount Ratio'] = out['Opening Bid'] / out['Judgment Amount']
+        out['Discount Ratio'] = out['Discount Ratio'].replace([float('inf'), float('-inf')], pd.NA)
+
+    if {'Sold Amount', 'Judgment Amount'}.issubset(out.columns):
+        out['Estimated Surplus'] = out['Sold Amount'] - out['Judgment Amount']
+
+    if 'Date of Sale' in out.columns:
+        today = pd.Timestamp.now().normalize()
+        out['Days to Sale'] = (out['Date of Sale'] - today).dt.days
+
     return out
 
 
@@ -236,42 +255,34 @@ with st.expander('Parsed column names', expanded=False):
     st.dataframe(profile_columns(raw_df), use_container_width=True, hide_index=True)
 
 st.subheader('Filters')
-filter_cols = st.columns(4)
+filter_cols = st.columns(3)
 filtered_df = working_df.copy()
-
-# County filter
-if 'County' in filtered_df.columns:
-    counties = sorted([x for x in filtered_df['County'].dropna().astype(str).unique().tolist() if x.strip()])
-    selected_counties = filter_cols[0].multiselect('County', counties)
-    if selected_counties:
-        filtered_df = filtered_df[filtered_df['County'].astype(str).isin(selected_counties)]
-    filter_cols[0].caption(FILTER_DESCRIPTIONS['County'])
 
 # Property type filter
 if 'Property Type' in filtered_df.columns:
     prop_types = sorted([x for x in filtered_df['Property Type'].dropna().astype(str).unique().tolist() if x.strip()])
-    selected_types = filter_cols[1].multiselect('Property Type', prop_types)
+    selected_types = filter_cols[0].multiselect('Property Type', prop_types)
     if selected_types:
         filtered_df = filtered_df[filtered_df['Property Type'].astype(str).isin(selected_types)]
-    filter_cols[1].caption(FILTER_DESCRIPTIONS['Property Type'])
+    filter_cols[0].caption(FILTER_DESCRIPTIONS['Property Type'])
 
 # Neighborhood filter
 if 'Neighborhood' in filtered_df.columns:
     neighborhoods = sorted([x for x in filtered_df['Neighborhood'].dropna().astype(str).unique().tolist() if x.strip()])
-    selected_neighborhoods = filter_cols[2].multiselect('Neighborhood', neighborhoods)
+    selected_neighborhoods = filter_cols[1].multiselect('Neighborhood', neighborhoods)
     if selected_neighborhoods:
         filtered_df = filtered_df[filtered_df['Neighborhood'].astype(str).isin(selected_neighborhoods)]
-    filter_cols[2].caption(FILTER_DESCRIPTIONS['Neighborhood'])
+    filter_cols[1].caption(FILTER_DESCRIPTIONS['Neighborhood'])
 
 # Sale result filter
 if 'Sale Results' in filtered_df.columns:
     results = sorted([x for x in filtered_df['Sale Results'].dropna().astype(str).unique().tolist() if x.strip()])
-    selected_results = filter_cols[3].multiselect('Sale Results', results)
+    selected_results = filter_cols[2].multiselect('Sale Results', results)
     if selected_results:
         filtered_df = filtered_df[filtered_df['Sale Results'].astype(str).isin(selected_results)]
-    filter_cols[3].caption(FILTER_DESCRIPTIONS['Sale Results'])
+    filter_cols[2].caption(FILTER_DESCRIPTIONS['Sale Results'])
 
-range_cols = st.columns(3)
+range_cols = st.columns(4)
 
 # Date range
 if 'Date of Sale' in filtered_df.columns and filtered_df['Date of Sale'].notna().any():
@@ -300,6 +311,32 @@ if 'Judgment Amount' in filtered_df.columns and filtered_df['Judgment Amount'].n
     selected_j = range_cols[2].slider('Judgment amount range', min_value=j_min, max_value=j_max, value=(j_min, j_max), step=max((j_max - j_min) / 200, 1000.0))
     filtered_df = filtered_df[filtered_df['Judgment Amount'].between(selected_j[0], selected_j[1])]
     range_cols[2].caption(FILTER_DESCRIPTIONS['Judgment Amount'])
+
+# Estimated equity range
+if 'Estimated Equity' in filtered_df.columns and filtered_df['Estimated Equity'].notna().any():
+    eq_min = float(filtered_df['Estimated Equity'].min())
+    eq_max = float(filtered_df['Estimated Equity'].max())
+    selected_eq = range_cols[3].slider('Estimated equity range', min_value=eq_min, max_value=eq_max, value=(eq_min, eq_max), step=max((eq_max - eq_min) / 200, 1000.0) if eq_max != eq_min else 1.0)
+    filtered_df = filtered_df[filtered_df['Estimated Equity'].between(selected_eq[0], selected_eq[1])]
+    range_cols[3].caption(FILTER_DESCRIPTIONS['Estimated Equity'])
+
+derived_range_cols = st.columns(2)
+
+# Estimated surplus range
+if 'Estimated Surplus' in filtered_df.columns and filtered_df['Estimated Surplus'].notna().any():
+    surplus_min = float(filtered_df['Estimated Surplus'].min())
+    surplus_max = float(filtered_df['Estimated Surplus'].max())
+    selected_surplus = derived_range_cols[0].slider('Estimated surplus range', min_value=surplus_min, max_value=surplus_max, value=(surplus_min, surplus_max), step=max((surplus_max - surplus_min) / 200, 1000.0) if surplus_max != surplus_min else 1.0)
+    filtered_df = filtered_df[filtered_df['Estimated Surplus'].between(selected_surplus[0], selected_surplus[1])]
+    derived_range_cols[0].caption(FILTER_DESCRIPTIONS['Estimated Surplus'])
+
+# Days to sale range
+if 'Days to Sale' in filtered_df.columns and filtered_df['Days to Sale'].notna().any():
+    days_min = int(filtered_df['Days to Sale'].min())
+    days_max = int(filtered_df['Days to Sale'].max())
+    selected_days = derived_range_cols[1].slider('Days to sale range', min_value=days_min, max_value=days_max, value=(days_min, days_max), step=1)
+    filtered_df = filtered_df[filtered_df['Days to Sale'].between(selected_days[0], selected_days[1])]
+    derived_range_cols[1].caption(FILTER_DESCRIPTIONS['Days to Sale'])
 
 flag_cols = st.columns(4)
 
@@ -354,12 +391,20 @@ filtered_df.insert(0, 'Select', False)
 filtered_df.insert(1, 'Listing ID', filtered_df.index + 1)
 
 st.subheader(f'Filtered listings ({len(filtered_df):,})')
-compact_cols = ['Select', 'Listing ID', 'Lead Score'] + present_columns(filtered_df, COMPACT_COLUMNS_ORDER)
+compact_cols = ['Select', 'Lead Score'] + present_columns(filtered_df, COMPACT_COLUMNS_ORDER)
+compact_cols += present_columns(filtered_df, ['Estimated Equity', 'Discount Ratio', 'Estimated Surplus', 'Days to Sale'])
+compact_cols += present_columns(filtered_df, ['Case Number'])
 main_view = filtered_df[compact_cols].copy()
 
-for col in ['Opening Bid', 'Judgment Amount', 'Original Mortgage Amount', 'Sold Amount']:
+for col in ['Defendant Zip Code']:
+    if col in main_view.columns:
+        main_view = main_view.drop(columns=[col])
+
+for col in ['Opening Bid', 'Judgment Amount', 'Original Mortgage Amount', 'Sold Amount', 'Estimated Equity', 'Estimated Surplus']:
     if col in main_view.columns:
         main_view[col] = main_view[col].apply(currency_format)
+if 'Discount Ratio' in main_view.columns:
+    main_view['Discount Ratio'] = main_view['Discount Ratio'].apply(lambda v: '' if pd.isna(v) else f'{v:.2%}')
 if 'Date of Sale' in main_view.columns:
     main_view['Date of Sale'] = pd.to_datetime(main_view['Date of Sale'], errors='coerce').dt.strftime('%Y-%m-%d')
 
@@ -370,25 +415,26 @@ edited = st.data_editor(
     disabled=[c for c in main_view.columns if c != 'Select'],
     column_config={
         'Select': st.column_config.CheckboxColumn(help='Choose listings to inspect below'),
-        'Listing ID': st.column_config.NumberColumn(help='Temporary row id inside this filtered result set'),
         'Lead Score': st.column_config.NumberColumn(help='Simple internal ranking signal'),
     },
     key='main_table',
 )
 
-selected_ids = edited.loc[edited['Select'] == True, 'Listing ID'].tolist()
+selected_rows = edited.index[edited['Select'] == True].tolist()
 
 st.subheader('Selected listings (full detail)')
-if not selected_ids:
+if not selected_rows:
     st.info('Select one or more rows above to see the full records here.')
 else:
-    selected_full = filtered_df[filtered_df['Listing ID'].isin(selected_ids)].copy()
+    selected_full = filtered_df.loc[selected_rows].copy()
     full_cols = ['Listing ID', 'Lead Score'] + sort_columns_by_importance([c for c in selected_full.columns if c not in {'Select', 'Listing ID', 'Lead Score'}])
     selected_full = selected_full[full_cols]
 
-    for col in ['Opening Bid', 'Judgment Amount', 'Original Mortgage Amount', 'Sold Amount', 'Real Estate Purchase Price', 'Amount of Down Payment', 'Census Average Income']:
+    for col in ['Opening Bid', 'Judgment Amount', 'Original Mortgage Amount', 'Sold Amount', 'Real Estate Purchase Price', 'Amount of Down Payment', 'Census Average Income', 'Estimated Equity', 'Estimated Surplus']:
         if col in selected_full.columns:
             selected_full[col] = selected_full[col].apply(currency_format)
+    if 'Discount Ratio' in selected_full.columns:
+        selected_full['Discount Ratio'] = selected_full['Discount Ratio'].apply(lambda v: '' if pd.isna(v) else f'{v:.2%}')
     for col in DATE_COLUMNS:
         if col in selected_full.columns:
             selected_full[col] = pd.to_datetime(selected_full[col], errors='coerce').dt.strftime('%Y-%m-%d')
